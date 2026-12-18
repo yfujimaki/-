@@ -1,0 +1,6 @@
+[browser]
+# 利用状況の統計をStreamlit社に送らない
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
