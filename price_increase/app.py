@@ -11,22 +11,34 @@ import hashlib
 import pandas as pd
 import streamlit as st
 
+import os
+
+import ai_extract
 import analyzer
 import readers
 import store
 
 st.set_page_config(page_title="値上情報 一覧", page_icon="📈", layout="wide")
 
-LEVEL_ICON = {analyzer.WARN: "⚠️", analyzer.INFO: "ℹ️"}
+LEVEL_ICON = {analyzer.WARN: "⚠️", analyzer.AI: "🤖", analyzer.INFO: "ℹ️"}
 
 
 def sales_points_text(checks):
-    warns = [c for c in checks if c["level"] == analyzer.WARN]
     lines = []
-    for i, c in enumerate(warns, start=1):
-        lines.append(f"{i}. {c['title']}")
-        if c["detail"]:
-            lines.extend("   " + d for d in c["detail"].splitlines())
+    groups = [
+        (analyzer.WARN, None),
+        (analyzer.AI, "【AIの指摘（根拠を資料で確かめてから使うこと）】"),
+    ]
+    n = 0
+    for level, heading in groups:
+        items = [c for c in checks if c["level"] == level]
+        if items and heading:
+            lines.append(heading)
+        for c in items:
+            n += 1
+            lines.append(f"{n}. {c['title']}")
+            if c["detail"]:
+                lines.extend("   " + d for d in c["detail"].splitlines())
     return "\n".join(lines)
 
 
@@ -40,6 +52,9 @@ def show_checks(checks):
             body += "\n\n" + c["detail"].replace("\n", "  \n")
         if c["level"] == analyzer.WARN:
             st.warning(body)
+        elif c["level"] == analyzer.AI:
+            with st.container(border=True):
+                st.markdown(body)
         else:
             st.info(body)
 
@@ -86,7 +101,7 @@ def page_import():
     uploaded = st.file_uploader(
         "ここにファイルをドラッグ＆ドロップ（メール・Excel・PDF・PowerPoint）",
         accept_multiple_files=True,
-        type=["msg", "eml", "xlsx", "xlsm", "xls", "pdf", "pptx", "txt"],
+        type=["msg", "eml", "xlsx", "xlsm", "xls", "pdf", "pptx", "txt", "png", "jpg", "jpeg", "gif", "webp"],
         key=key,
     )
     if not uploaded:
@@ -101,7 +116,9 @@ def page_import():
             st.session_state.digest = digest
             st.session_state.results = results
             st.session_state.case = analyzer.analyze(results)
+            st.session_state.pop("ai_case", None)
     results, case = st.session_state.results, st.session_state.case
+    case = st.session_state.get("ai_case") or case
 
     with st.expander(f"読み込んだファイル（{len(results)}件）", expanded=False):
         st.dataframe(pd.DataFrame([
@@ -160,12 +177,15 @@ def page_import():
                 )
                 st.session_state.uploader_gen = st.session_state.get("uploader_gen", 0) + 1
                 st.session_state.pop("digest", None)
+                st.session_state.pop("ai_case", None)
                 st.session_state.flash = f"No.{case_id}「{supplier}」を一覧に登録しました。"
                 st.rerun()
 
     with right:
+        render_ai_panel(results)
         warns = sum(1 for c in case["checks"] if c["level"] == analyzer.WARN)
-        st.subheader(f"自動チェック（要確認 {warns}件）")
+        ais = sum(1 for c in case["checks"] if c["level"] == analyzer.AI)
+        st.subheader(f"自動チェック（要確認 {warns}件" + (f"／AI指摘 {ais}件" if ais else "") + "）")
         for name, err in case["file_errors"]:
             st.error(f"{name}：{err}")
         show_checks(case["checks"])
@@ -255,8 +275,48 @@ def page_list():
                 st.rerun()
 
 
+def api_key():
+    return st.session_state.get("api_key") or os.environ.get("ANTHROPIC_API_KEY") or ""
+
+
+def ai_ready():
+    """APIキー、または `ant auth login` で保存したサインイン情報があればAIを使える。"""
+    return bool(api_key()) or os.path.isdir(os.path.expanduser("~/.config/anthropic"))
+
+
+def render_ai_panel(results):
+    """業者原本をAIで読み取るボタン。押したときだけ資料をClaude APIに送る。"""
+    with st.container(border=True):
+        st.markdown("**🤖 AIで読み取る（業者原本・スキャンPDF・画像）**")
+        st.caption(
+            "メール本文と添付資料をClaude（Anthropic社のAI）に送り、空欄の項目を埋め、確認すべき点を挙げさせます。"
+            "業者の価格情報が社外に送られるため、社内で承認された範囲で使ってください。"
+        )
+        if st.session_state.get("ai_case"):
+            st.success("AIの読み取り結果を反映しました。🤖の付いた指摘は、根拠を資料で確かめてから使ってください。")
+            return
+        if not ai_ready():
+            st.caption("使うには、サイドバーの「🔑 AI読み取りの設定」でAPIキーを入力してください。")
+        if st.button("AIで読み取る", disabled=not ai_ready(), width="stretch"):
+            with st.spinner("AIが資料を読んでいます（1〜2分かかることがあります）…"):
+                try:
+                    ai, skipped = ai_extract.extract(results, ai_extract.make_client(st.session_state.get("api_key")))
+                except ai_extract.AIError as exc:
+                    st.error(str(exc))
+                    return
+            st.session_state.ai_case = ai_extract.merge(st.session_state.case, ai)
+            if skipped:
+                st.session_state.flash = "AIに送らなかったファイル：" + "、".join(f"{n}（{why}）" for n, why in skipped)
+            st.rerun()
+
+
 def main():
     page = st.sidebar.radio("メニュー", ["📥 取り込み", "📋 一覧"], label_visibility="collapsed")
+    with st.sidebar.expander("🔑 AI読み取りの設定"):
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            st.caption("環境変数 ANTHROPIC_API_KEY のキーを使います。")
+        st.text_input("APIキー", type="password", key="api_key", help="この画面を閉じると消えます。保存はしません。")
+        st.caption(f"モデル：{ai_extract.MODEL}")
     st.sidebar.caption(
         "調達から展開された値上げ情報（300万円/年以上）を取り込み、"
         "営業として客先申請の準備と、調達への指摘に使うための一覧です。"

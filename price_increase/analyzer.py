@@ -19,6 +19,7 @@ THRESHOLD_YEN = 3_000_000  # 展開基準：300万円/年以上
 LEAD_DAYS_WARN = 90  # 入手から期日までがこれより短ければ注意
 
 WARN = "要確認"
+AI = "AI指摘"  # 生成AIが挙げた確認点（根拠を人が確かめる）
 INFO = "参考"
 
 # 見出しの言葉 → 列の種類。上から順に判定する。
@@ -750,6 +751,11 @@ def analyze(read_results, today=None):
                 f"入手日 {case['received']:%Y/%m/%d}／期日 {case['deadline_label']}。客先に申請する準備期間が足りません。"
                 "調達がいつ業者から申し入れを受けたかも確認してください。",
             ))
+
+    visual = [r["name"] for r in read_results if r["kind"] == "image" or r.get("scanned")]
+    if visual:
+        checks.append(check(INFO, "文字として読めない資料があります（スキャンしたPDF・画像）",
+                            "「AIで読み取る」を使うか、手入力してください：" + "、".join(visual)))
 
     if table_total is not None and table_total < THRESHOLD_YEN:
         checks.append(check(INFO, "年間影響額が300万円未満です（展開基準の対象外）", f"合計 {k_yen(table_total)}"))

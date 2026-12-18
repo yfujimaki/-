@@ -15,7 +15,8 @@ import unicodedata
 JST = datetime.timezone(datetime.timedelta(hours=9))
 
 EXCEL_EXT = (".xlsx", ".xlsm")
-SUPPORTED_EXT = (".msg", ".eml", ".pdf", ".pptx", ".txt") + EXCEL_EXT
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+SUPPORTED_EXT = (".msg", ".eml", ".pdf", ".pptx", ".txt") + EXCEL_EXT + IMAGE_EXT
 
 
 def norm(value):
@@ -207,10 +208,13 @@ def read_files(files):
                 item["kind"] = "pdf"
                 item["text"] = read_pdf_text(data)
                 if not item["text"].strip():
-                    item["error"] = "文字を読み取れません（スキャンしたPDFの可能性があります）。手入力してください。"
+                    item["scanned"] = True
             elif ext == ".pptx":
                 item["kind"] = "pptx"
                 item["text"] = read_pptx_text(data)
+            elif ext in IMAGE_EXT:
+                item["kind"] = "image"
+                item["error"] = None  # 画像は規則では読めない。AIで読み取る
             elif ext == ".txt":
                 item["kind"] = "text"
                 item["text"] = _decode_text(data)
